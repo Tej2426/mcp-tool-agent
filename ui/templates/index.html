@@ -1,0 +1,102 @@
+{% extends "base.html" %}
+
+{% block content %}
+<div class="mb-8">
+    <h1 class="text-2xl font-semibold text-white">Ask the agent</h1>
+    <p class="mt-2 text-sm text-slate-400">
+        The agent doesn't know in advance what tools exist — it discovers them from the
+        MCP server, then an LLM decides whether and which one to call. Watch it happen below.
+    </p>
+</div>
+
+<form id="agent-form" class="flex gap-3 mb-8">
+    <input
+        id="question-input"
+        type="text"
+        placeholder="e.g. How do I stream a response with httpx?"
+        class="flex-1 rounded-lg border border-slate-700 bg-slate-900 px-4 py-3 text-sm text-slate-100 placeholder:text-slate-500 focus:outline-none focus:ring-2 focus:ring-primary-500"
+        required
+    >
+    <button type="submit" id="submit-btn" class="rounded-lg bg-primary-600 px-5 py-3 text-sm font-semibold text-white hover:bg-primary-700 transition-colors disabled:opacity-50">
+        Ask
+    </button>
+</form>
+
+<div id="examples" class="flex flex-wrap gap-2 mb-10">
+    <span class="text-xs text-slate-500 mr-1">Try:</span>
+    <button type="button" class="example-btn text-xs px-3 py-1.5 rounded-full border border-slate-700 text-slate-300 hover:border-primary-500 transition-colors">How do I stream a response with httpx?</button>
+    <button type="button" class="example-btn text-xs px-3 py-1.5 rounded-full border border-slate-700 text-slate-300 hover:border-primary-500 transition-colors">How good is the assistant's answer quality lately?</button>
+    <button type="button" class="example-btn text-xs px-3 py-1.5 rounded-full border border-slate-700 text-slate-300 hover:border-primary-500 transition-colors">Hi, how are you?</button>
+</div>
+
+<div id="trace-container" class="space-y-3 mb-8"></div>
+<div id="response-container"></div>
+
+<script>
+    const nodeLabels = {
+        discover_tools: 'Tool discovery (MCP)',
+        call_tool: 'Tool call (MCP)',
+        tool_result: 'Tool result',
+        respond: 'Final response',
+    };
+
+    document.querySelectorAll('.example-btn').forEach(btn => {
+        btn.addEventListener('click', () => {
+            document.getElementById('question-input').value = btn.textContent;
+            document.getElementById('agent-form').dispatchEvent(new Event('submit'));
+        });
+    });
+
+    document.getElementById('agent-form').addEventListener('submit', (e) => {
+        e.preventDefault();
+        const question = document.getElementById('question-input').value.trim();
+        if (!question) return;
+
+        const btn = document.getElementById('submit-btn');
+        const traceBox = document.getElementById('trace-container');
+        const responseBox = document.getElementById('response-container');
+        btn.disabled = true;
+        traceBox.innerHTML = '';
+        responseBox.innerHTML = '';
+
+        const source = new EventSource('/agent/stream?question=' + encodeURIComponent(question));
+        source.onmessage = (e) => {
+            const data = JSON.parse(e.data);
+
+            if (data.type === 'step') {
+                const row = document.createElement('div');
+                row.className = 'flex items-center gap-3 rounded-lg border border-slate-800 bg-slate-900/50 px-4 py-3 animate-fade-in';
+                row.innerHTML = `
+                    <span class="flex h-6 w-6 shrink-0 items-center justify-center rounded-full bg-primary-500/20 text-primary-400 text-xs font-mono">${traceBox.children.length + 1}</span>
+                    <div>
+                        <div class="text-sm font-medium text-slate-200">${nodeLabels[data.node] || data.node}</div>
+                        <div class="text-xs text-slate-500 font-mono">${data.summary}</div>
+                    </div>
+                `;
+                traceBox.appendChild(row);
+            }
+
+            if (data.type === 'done') {
+                const usedTools = data.tools_used && data.tools_used.length;
+                const badge = usedTools
+                    ? `<span class="text-xs px-2 py-0.5 rounded-full bg-accent-500/10 text-accent-400 ring-1 ring-inset ring-accent-500/20">Used: ${data.tools_used.join(', ')}</span>`
+                    : '<span class="text-xs px-2 py-0.5 rounded-full bg-slate-500/10 text-slate-400 ring-1 ring-inset ring-slate-500/20">No tool needed</span>';
+
+                responseBox.innerHTML = `
+                    <div class="rounded-xl border border-primary-500/30 bg-primary-500/5 p-6 animate-fade-in">
+                        <div class="mb-3">${badge}</div>
+                        <p class="text-slate-100 whitespace-pre-wrap">${data.answer}</p>
+                    </div>
+                `;
+                source.close();
+                btn.disabled = false;
+            }
+        };
+        source.onerror = () => {
+            responseBox.innerHTML = '<div class="text-sm text-red-400">Connection lost — check server logs.</div>';
+            source.close();
+            btn.disabled = false;
+        };
+    });
+</script>
+{% endblock %}
